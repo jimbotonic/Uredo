@@ -374,3 +374,35 @@ fn completion_says_nothing_where_it_would_have_to_guess() {
         assert!(items.is_empty(), "nothing is the right answer after a selector: {:?}", items);
     }
 }
+
+/// The command line VS Code actually uses.
+///
+/// `vscode-languageclient` appends `--stdio` when the transport is stdio, so the editor runs
+/// `uredo lsp --stdio` and not `uredo lsp`. The CLI dispatches on the first argument and ignores
+/// the rest, which makes this work by accident rather than by decision — so it is pinned here,
+/// because an argument parser that grew stricter would break every editor at once and the tests
+/// would all still pass.
+#[test]
+fn the_server_accepts_the_argument_an_editor_appends() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_uredo"))
+        .args(["lsp", "--stdio"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start the server");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin");
+        for m in [
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#,
+            r#"{"jsonrpc":"2.0","method":"exit"}"#,
+        ] {
+            stdin.write_all(frame(m).as_bytes()).expect("write");
+        }
+    }
+    let out = child.wait_with_output().expect("wait");
+    assert_eq!(out.status.code(), Some(0), "a shutdown then exit is a clean exit");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("\"documentSymbolProvider\":true"), "it answered initialize: {}", text);
+}

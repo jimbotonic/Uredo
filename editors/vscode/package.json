@@ -1,0 +1,66 @@
+{
+  "name": "uredo",
+  "displayName": "Uredo",
+  "description": "Uredo language support, served by the uredo compiler itself: diagnostics, hover, outline, go to definition, completion and formatting.",
+  "version": "0.1.0",
+  "publisher": "uredo",
+  "license": "MIT OR Apache-2.0",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:uredo"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "uredo",
+        "aliases": [
+          "Uredo",
+          "uredo"
+        ],
+        "extensions": [
+          ".ure"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "uredo",
+        "scopeName": "source.uredo",
+        "path": "./syntaxes/uredo.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.rust": "rust"
+        }
+      }
+    ],
+    "configuration": {
+      "title": "Uredo",
+      "properties": {
+        "uredo.server.path": {
+          "type": "string",
+          "default": "uredo",
+          "markdownDescription": "The `uredo` binary to run `uredo lsp` from. A bare name is looked up on your `PATH`."
+        },
+        "uredo.server.trace": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Log the traffic between the editor and the server, in the Uredo output channel."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}
