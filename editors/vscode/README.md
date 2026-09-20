@@ -65,6 +65,13 @@ ps -ef | grep 'uredo lsp'
 Setting `uredo.server.trace` to `verbose` logs every message both ways into the Output panel's
 **Uredo** channel, which is the first place to look when something is wrong.
 
+## The highlighting is tested
+
+`npm test` runs the grammar through the same TextMate engine VS Code uses and asserts the scope of
+particular pieces of particular lines — including the two orderings that go wrong quietly: a `#`
+inside a string is not a comment, and a quote inside a comment does not start a string. A syntax
+file is otherwise checked by looking at it, which is how one ships colouring nothing.
+
 ## Settings
 
 - `uredo.server.path` — the binary to run `uredo lsp` from. Default `uredo`, looked up on `PATH`.
