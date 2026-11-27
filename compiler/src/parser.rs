@@ -58,6 +58,13 @@ impl<'a> Parser<'a> {
     fn at_newline(&self) -> bool {
         matches!(self.peek(), Tok::Newline)
     }
+    /// The previous token closed an indented block, so the current token starts the next
+    /// statement at the block's anchor indentation. §6.3: a newline ends a statement unless the
+    /// next line is indented deeper than the statement's first line, which a line at the anchor
+    /// is not, so no postfix or binary operator may continue the expression across it.
+    fn after_block(&self) -> bool {
+        self.pos > 0 && matches!(self.toks[self.pos - 1].tok, Tok::Dedent)
+    }
     fn eat_punct(&mut self, p: &str) -> bool {
         if self.at_punct(p) {
             self.advance();
@@ -1471,6 +1478,9 @@ impl<'a> Parser<'a> {
     fn parse_binary(&mut self, min_prec: u8) -> PResult<Expr> {
         let mut lhs = self.parse_unary()?;
         loop {
+            if self.after_block() {
+                break;
+            }
             let Some((op, prec, _)) = self.binary_prec() else { break };
             if prec < min_prec {
                 break;
@@ -1571,6 +1581,9 @@ impl<'a> Parser<'a> {
     fn parse_postfix(&mut self) -> PResult<Expr> {
         let mut e = self.parse_primary()?;
         loop {
+            if self.after_block() {
+                break;
+            }
             if self.at_punct(".") {
                 self.advance();
                 match self.peek().clone() {
