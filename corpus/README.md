@@ -25,7 +25,8 @@ and one language observation: foreign trait methods that take their argument by 
 
 `corpus/perf.py` exports the Uredo side with `uredo package`, copies the twin, appends a counting
 global allocator to both, renames each `main` so a wrapper can report the totals, builds both in
-release and runs each three times. A program whose own counts move between runs is reported as
+release and runs each three times. Both builds use the dependencies in the Rust twin’s checked-in
+Cargo.lock and pass `--locked` to Cargo. A program whose own counts move between runs is reported as
 unstable rather than compared.
 
 | Measure | Gate |

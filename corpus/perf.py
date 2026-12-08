@@ -42,6 +42,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tomllib
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 def uredo_binary():
@@ -154,9 +156,24 @@ def prepare(src_crate, dest):
     return None
 
 
+def pin_export_dependencies(export, twin):
+    """Use the twin's checked-in resolution for the exported crate's release build."""
+    twin = Path(twin)
+    export = Path(export)
+    def package_name(crate):
+        return tomllib.loads((crate / "Cargo.toml").read_text())["package"]["name"]
+    old = f'name = "{package_name(twin)}"'
+    new = f'name = "{package_name(export)}"'
+    lines = (twin / "Cargo.lock").read_text().splitlines()
+    if lines.count(old) != 1:
+        raise ValueError(f"expected one {old} in {twin}/Cargo.lock")
+    lines[lines.index(old)] = new
+    (export / "Cargo.lock").write_text("\n".join(lines) + "\n")
+
+
 def measure(crate):
     """Build in release and run; returns a dict of measures, or an error string."""
-    b = run(["cargo", "build", "--release", "--quiet"], cwd=crate)
+    b = run(["cargo", "build", "--locked", "--release", "--quiet"], cwd=crate)
     if b.returncode != 0:
         return "build failed: " + (b.stderr.strip().splitlines() or ["?"])[-1]
     name = None
@@ -214,7 +231,9 @@ def main():
         if e.returncode != 0:
             entry["error"] = "package failed: " + e.stderr.strip()[-200:]
         else:
-            for side, crate in (("uredo", export), ("rust", os.path.join(pkg, "idiomatic"))):
+            twin = os.path.join(pkg, "idiomatic")
+            pin_export_dependencies(export, twin)
+            for side, crate in (("uredo", export), ("rust", twin)):
                 v = measure_side(crate, os.path.join(WORK, "%s_%s" % (p, side)))
                 if isinstance(v, str):
                     entry["error"] = "%s: %s" % (side, v)
