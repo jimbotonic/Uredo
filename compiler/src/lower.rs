@@ -2663,7 +2663,15 @@ impl Lowerer {
                             }
                         } else if let Some(b) = self.lookup(&root).cloned() {
                             let through = !matches!(a, Expr::Path(_));
-                            if !(b.mutable || b.mut_ref) {
+                            // Pattern-bound items can already be &mut T (e.g. chunks_mut).
+                            // For an immutable binding of unknown type, let the expected &mut
+                            // parameter reborrow it. Rust rejects owned and shared items here.
+                            if !b.known && !through && !b.mutable && !b.mut_ref {
+                                notes.push(format!("arg {}: P4 `inout`, pattern item passed to rustc for a mutable reborrow", n));
+                                out.push(text);
+                                continue;
+                            }
+                            if b.known && !(b.mutable || b.mut_ref) {
                                 let (l, c) = pos_of(a);
                                 self.err(l, c, format!("`{}` is immutable and cannot be passed to an `inout` parameter; declare it with `var` (§10.3)", root));
                             }

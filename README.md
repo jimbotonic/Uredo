@@ -1,14 +1,10 @@
 # Uredo
 
-Uredo is a Python-like surface syntax for Rust. It compiles source-to-source to readable,
-deterministic Rust, and then hands that Rust to Cargo and rustc. There is no runtime, no garbage
-collector, no ownership fallback and no Uredo-specific reimplementation of anything: the generated
-crate is an ordinary Cargo package that a Rust programmer can read, review and ship.
+Uredo is an indentation-based language that compiles to readable Rust. A function
+declaration tells you which arguments it borrows, mutates or takes by value.
+The generated crate uses ordinary Rust dependencies and builds with Cargo.
 
-The promise it is built around:
-
-> Simple code should be simple to write. Expensive or dangerous operations should stay explicit.
-> Rust should always remain available.
+[Try the browser playground](https://uredo.dubuisson.ch/) · [Read the manual](docs/MANUAL.md) · [Download the PDF](docs/MANUAL.pdf)
 
 ```uredo
 ##! A tiny address book.
@@ -34,7 +30,11 @@ fn main():
         print("{}: {}", c.name, c.domain().unwrap_or("-"))
 ```
 
-`uredo run` prints `ada: example.org` / `bob: -`. This is what it generated to do it:
+`uredo run` prints `ada: example.org` / `bob: -`. Expand the generated Rust to see how the method borrows the contact and the loop borrows the collection.
+
+<details>
+<summary>Generated Rust</summary>
+
 
 ```rust
 //! A tiny address book.
@@ -66,7 +66,9 @@ fn main() {
 }
 ```
 
-Six things in that pair are the whole design:
+</details>
+
+The example illustrates six language rules.
 
 - **Indentation replaces braces**, `#` replaces `//`, `@` replaces `#[…]`, `T?` replaces
   `Option<T>`, and `=` binds a new name where Rust writes `let`.
@@ -82,24 +84,43 @@ Six things in that pair are the whole design:
 - **`rust { … }` is the escape hatch**, and it is expected to be used. Uredo is a surface, not a
   wall.
 
-## Try it
+## Install and run
+
+Install from the tagged source with Rust 1.85 or later. The compiler uses rustfmt
+from the active toolchain.
 
 ```bash
-cd compiler && cargo build --release          # rustfmt (edition 2024) must be on the path
-export PATH="$PWD/target/release:$PATH"
-
-uredo new hello && cd hello
+rustup component add rustfmt
+cargo install --git https://github.com/jimbotonic/Uredo.git --tag v0.0.2 --locked uredo
+uredo new hello
+cd hello
 uredo run
-uredo rust src/main.ure                       # see the generated Rust
-uredo explain src/main.ure:5                  # see what Uredo elaborated on a line, and why
+uredo rust src/main.ure
+uredo explain src/main.ure:5
 ```
 
-`uredo check`, `build`, `run`, `test` and `doc` lower every `.ure` under `src/` into
-`target/uredo/`, write a provenance map beside it, and delegate to Cargo. Diagnostics come back
-translated: a rustc error on generated code is re-anchored to the Uredo line that produced it and
-re-worded in Uredo's terms where Uredo made the choice that caused it. `uredo package` exports a
-self-contained Cargo package, which is how Uredo code reaches crates.io — a consumer needs Cargo,
-not Uredo.
+To build a checkout locally, run the following from its root.
+
+```bash
+cargo build --release --manifest-path compiler/Cargo.toml
+export PATH="$PWD/compiler/target/release:$PATH"
+```
+
+## Use Uredo in a Cargo workspace
+
+In **v0.0.2**, a package's `build.rs` can call `uredo emit`. It indexes the
+package's declarations once and writes Rust and source maps under
+`OUT_DIR/uredo`. This lets a call in one module use the borrow declared in
+another. Cargo rebuilds callers when that declaration changes.
+
+Once the build script and target root are in place, use the normal workspace
+commands. To see a compiler error at the original Uredo line, run
+`uredo cargo check --workspace`. The same diagnostic mapping is available
+for `build`, `test` and `clippy`. [Build script and target-root example](docs/MANUAL.md#15-the-toolchain)
+
+For a standalone Uredo package, `uredo check`, `run`, `test` and `doc` lower
+the package and delegate to Cargo. `uredo package` exports a Rust crate that
+consumers can build with Cargo alone.
 
 ## What is in this repository
 
@@ -109,7 +130,7 @@ not Uredo.
 | `docs/MANUAL.md` | **The manual — start here.** Teaches the language: install, the passing modes, optionals and errors, traits, interop, the toolchain, and the mistakes its author actually made. Every example in it is compiled by rustc in the test suite. |
 | `docs/MANUAL.pdf` | The same manual, typeset: title page, table of contents, running heads and highlighted listings. `docs/pdf/build.sh` regenerates it from the markdown, so the two cannot drift. |
 | `docs/UREDO_LANGUAGE_SPEC_v0.4.md` | The specification. §0 records every decision and its evidence; §1–§33 are the rules; §34 onward hold the acceptance criteria, the questions still open, and the record of how each claim was measured. It is a record, not an introduction — read the manual first. |
-| `compiler/` | The reference compiler and CLI, in Rust. `cargo test` runs 199 tests. |
+| `compiler/` | The reference compiler and CLI, in Rust. `cargo test` runs 200 tests. |
 | `corpus/` | Twenty paired programs — Uredo and idiomatic Rust — that must print the same thing. `run.py` measures them; `perf.py` measures allocation, memory and binary size; `TOKENS.md` answers *how much does it save, and on what does that depend* across every pair this repository can measure, rather than with one number. |
 | `docs/portfolio/` | 25 topics, one per language area, generated byte for byte by the compiler and checked by a golden test. |
 | `editors/vscode/` | A VS Code extension that runs `uredo lsp`: diagnostics, hover, outline, go to definition, completion, formatting, and highlighting that hands `rust { … }` blocks to the Rust grammar. Its README says how to package and install it, and what silently stops it working. |
@@ -131,12 +152,10 @@ Every command the spec names is built. What is *not* finished is stated rather t
   **rename and code actions** would need, and neither is offered.
 - `uredo fix` has **no migrations to run**, the surface being frozen; what it does today is apply the
   findings whose rewrite provably changes no generated Rust.
-- **Nothing has been published to crates.io.** The licence is settled (MIT OR Apache-2.0) and the
-  manual is written; a public repository is what remains.
+- The compiler release is distributed as tagged source on GitHub. The install command above uses that tag.
 - The `no_std` fixture builds for a bare-metal target and links its own allocator, but **no hardware
   or emulator executes it**, and that allocator frees nothing.
-- The wasm module runs in Node through both the raw artefact and wasm-bindgen's generated glue, but
-  **never in a browser**.
+- The WebAssembly compatibility fixture runs in Node. The browser playground runs the Uredo compiler locally and sends generated Rust to the Rust Playground when you select **Run**.
 - The §36 **runtime budget is retired rather than met**: its own control showed a cross-crate paired
   benchmark cannot resolve 2%, and instruction identity stands in its place.
 

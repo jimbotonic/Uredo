@@ -439,6 +439,27 @@ What that signature means, in three parts (§15, D8):
 A bare **`throws`** uses the crate's declared default error type. It is not allowed on a **`pub`** item,
 because a published signature must say what it returns (§15.1).
 
+For example, a decoder can share one error type across its arithmetic helpers.
+
+```uredo
+@!default_error(SampleError)
+
+@derive(Debug)
+pub enum SampleError:
+    OutsideRange
+
+fn narrow(value: i64) -> i16 throws:
+    if value < -32768 || value > 32767:
+        throw SampleError::OutsideRange
+    value as i16
+
+pub fn read_sample(value: i64) -> i16 throws SampleError:
+    narrow(value)?
+```
+
+Here `narrow` returns the sample directly on success. A function that simply
+forwards an existing result can also keep an explicit `Result<i16, SampleError>` return type.
+
 The one place `?` is not simply Rust's is a tail or returned `e?`, which lowers to a **`match`** rather
 than `Ok(e?)` so that a large error payload is not copied through a temporary (§15.3, D37). You will
 not notice, which is the point.
@@ -718,12 +739,51 @@ behaviour-shaped. Most repetition in Uredo turns out to be the second kind.
 | `uredo lint [--deny] [--allow L]` | idiom findings |
 | `uredo lint --measure` | the counts §38's reversal trigger needs, not findings |
 | `uredo fix [--dry-run] <paths>` | apply the fixes that change no generated Rust |
-| `uredo rust <file> [--map]` | print the generated Rust |
+| `uredo rust <file> [--map]` | print Rust or its line map, using the enclosing package's declarations |
+| `uredo emit` | generate Rust and source maps for a Cargo build script |
+| `uredo cargo check/build/test/clippy` | run Cargo on the original workspace and translate compiler diagnostics |
 | `uredo explain <file>:<line>` | what Uredo elaborated there, and why |
 | `uredo package [dir] [--out p]` | export a self-contained Cargo package |
 | `uredo publish [dir] [--dry-run]` | export, check the API and the licence, then `cargo publish` |
 | `uredo lsp` | a language server on stdio |
 | `uredo report [dir]` | a bug bundle for a lowering defect |
+
+**Using an existing Cargo workspace.** In each package that has Uredo modules,
+call the installed compiler from `build.rs`. Cargo uses its usual manifest,
+features, dependencies and target selection.
+
+```rust
+fn main() {
+    let status = std::process::Command::new("uredo")
+        .arg("emit")
+        .status()
+        .expect("start the Uredo compiler");
+    assert!(status.success(), "Uredo compilation failed");
+}
+```
+
+In the Cargo target root, for example `src/lib.rs`, include the generated root.
+
+```rust
+include!(concat!(env!("OUT_DIR"), "/uredo/lib.rs"));
+```
+
+Write the implementation and its explicit `mod` declarations in `src/lib.ure`.
+For a binary, use `src/main.ure` and include `/uredo/main.rs` instead.
+Put crate-level Rust attributes such as `#![no_std]` and inner documentation
+for the crate root in the Rust entry file, above its `include!`. Rust requires
+these at the beginning of the crate. The emitter generates Uredo modules under
+`src/`. For an asset in the source tree, use a path based on `CARGO_MANIFEST_DIR` in
+`include_bytes!` or `include_str!`.
+The build script indexes the package's `src/**/*.ure` files once. Each is lowered
+once to produce both its Rust and its entry in `OUT_DIR/uredo/maps.json`.
+Cargo watches the source directory, manifest and compiler executable, so adding
+or deleting a module or changing a callee's signature regenerates its callers.
+Reserve `OUT_DIR/uredo` for the emitter. Foreign crates still use explicit Rust borrows.
+
+Use `uredo cargo check --workspace` to see rustc errors at their original Uredo
+locations. Plain `cargo check` builds the same targets and shows rustc's
+generated-file locations. A build script cannot rewrite its parent Cargo process's diagnostics.
 
 Three of these are worth knowing about before you need them.
 

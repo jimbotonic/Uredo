@@ -1,5 +1,7 @@
 //! `uredo` command-line tool (§28.1): `rust`, `check`, `build`, `run`, `test`, `package`, `explain`.
 
+mod cargo_bridge;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -15,6 +17,8 @@ fn usage() -> ! {
   uredo new <path> [--lib] [--name n]     create a package (§4.1): Cargo.toml, src/main.ure or lib.ure
   uredo init [dir] [--lib] [--name n]      the same, in a directory that already exists
   uredo rust <file.ure> [--raw] [--map]   print the generated Rust (raw: before rustfmt; map: provenance)
+  uredo emit                              generate indexed Rust and maps for a Cargo build script
+  uredo cargo check|build|test|clippy …   run the original Cargo workspace with mapped diagnostics
   uredo check [dir]                       lower the package and run `cargo check`
   uredo check --api [dir] [--update-api]  compare the public API with uredo-api.json (§4.4)
   uredo build [dir] [--release]           lower the package and run `cargo build`
@@ -45,6 +49,11 @@ fn main() {
     match args[0].as_str() {
         "new" => cmd_new(&args[1..], false),
         "init" => cmd_new(&args[1..], true),
+        "emit" if args.len() == 1 => cargo_bridge::emit().unwrap_or_else(|e| {
+            eprintln!("error: {}", e);
+            exit(1)
+        }),
+        "cargo" => cargo_bridge::cargo(&args[1..]),
         "rust" => cmd_rust(&args[1..]),
         "check" | "build" | "run" | "test" | "doc" => cmd_cargo(&args[0], &args[1..]),
         "package" => cmd_package(&args[1..]),
@@ -81,7 +90,7 @@ fn cmd_rust(args: &[String]) {
         }
         return;
     }
-    let out = uredo::compile(&src, !raw);
+    let out = compile_file(Path::new(file), &src, !raw, &mut Default::default());
     for d in &out.diags {
         eprint!("{}", d.render(file, &src));
     }
@@ -116,7 +125,7 @@ fn package_name(manifest: &str) -> String {
         }
         if in_package && t.starts_with("name") {
             if let Some(v) = t.split('=').nth(1) {
-                return v.trim().trim_matches('"').to_string();
+                return v.trim().trim_matches(['"', '\'']).to_string();
             }
         }
     }
@@ -429,18 +438,22 @@ fn check_api(dir: &Path, lowered: &Lowered, update: bool) -> ! {
 }
 
 fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
-    if let Ok(rd) = fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_dir() {
-                collect(&p, out);
-            } else if let Some(ext) = p.extension() {
-                if ext == "ure" || ext == "rs" {
-                    out.push(p);
-                }
-            }
+    try_collect(dir, out).unwrap_or_else(|e| {
+        eprintln!("error: cannot enumerate {}: {}", dir.display(), e);
+        exit(1);
+    });
+}
+
+fn try_collect(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            try_collect(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "ure" || ext == "rs") {
+            out.push(path);
         }
     }
+    Ok(())
 }
 
 fn split_args(args: &[String]) -> (PathBuf, Vec<String>, Vec<String>) {
@@ -506,6 +519,11 @@ fn package_of(file: &Path) -> Option<(PathBuf, String)> {
                 let rel = abs.strip_prefix(&src).ok()?.to_path_buf();
                 return Some((dir, module_of(&rel).0));
             }
+            // These are separate Cargo target roots in lower_crate as well.
+            if ["tests", "examples", "benches"].iter().any(|sub| abs.starts_with(dir.join(sub))) {
+                return Some((dir, String::new()));
+            }
+            return None;
         }
         dir = dir.parent()?.to_path_buf();
     }
@@ -515,7 +533,7 @@ fn package_of(file: &Path) -> Option<(PathBuf, String)> {
 fn index_package(dir: &Path) -> uredo::lower::CrateIndex {
     let src_dir = dir.join("src");
     let mut files = Vec::new();
-    collect(&src_dir, &mut files);
+    if src_dir.is_dir() { collect(&src_dir, &mut files); }
     files.sort();
     let mut index = uredo::lower::CrateIndex::default();
     for f in &files {
@@ -527,6 +545,13 @@ fn index_package(dir: &Path) -> uredo::lower::CrateIndex {
         }
     }
     index
+}
+
+fn compile_file(file: &Path, src: &str, format: bool, indexes: &mut std::collections::HashMap<PathBuf, uredo::lower::CrateIndex>) -> uredo::Output {
+    let Some((pkg, module_path)) = package_of(file) else { return uredo::compile(src, format) };
+    let crate_name = package_name(&read(&pkg.join("Cargo.toml").to_string_lossy())).replace('-', "_");
+    let index = indexes.entry(pkg.clone()).or_insert_with(|| index_package(&pkg));
+    uredo::compile_in_crate(src, format, index, &crate_name, &module_path)
 }
 
 fn module_of(rel: &Path) -> (String, Option<PathBuf>) {
@@ -578,12 +603,20 @@ fn cmd_cargo(cmd: &str, args: &[String]) {
     if !passthrough.is_empty() {
         cmdline.arg("--").args(&passthrough);
     }
+    let translator = Translator::new(&dir, &lowered);
+    run_cargo(cmdline, |event| {
+        if event["reason"] == "compiler-message" {
+            eprint!("{}", translator.translate(&event["message"]));
+        }
+    });
+}
+
+fn run_cargo(mut cmdline: Command, mut event: impl FnMut(&Value)) -> ! {
     let mut child = cmdline.stdout(Stdio::piped()).spawn().unwrap_or_else(|e| {
         eprintln!("cannot run cargo: {}", e);
         exit(1)
     });
     let stdout = child.stdout.take().unwrap();
-    let translator = Translator::new(&dir, &lowered);
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         // Cargo's messages and the program's own output share this pipe. Every cargo message carries
         // a `reason`; a line without one is the program talking, and a program that prints JSON —
@@ -591,9 +624,7 @@ fn cmd_cargo(cmd: &str, args: &[String]) {
         if line.starts_with('{') {
             if let Ok(v) = serde_json::from_str::<Value>(&line) {
                 if v.get("reason").and_then(Value::as_str).is_some() {
-                    if v["reason"] == "compiler-message" {
-                        eprint!("{}", translator.translate(&v["message"]));
-                    }
+                    event(&v);
                     continue;
                 }
             }
@@ -758,13 +789,14 @@ fn cmd_fix(args: &[String]) {
     }
 
     let mut applied = 0;
+    let mut indexes = Default::default();
     let mut refused = 0;
     let mut broken = 0;
     for f in &files {
         let name = f.display().to_string();
         let original = read(&name);
         let mut text = original.clone();
-        let before = uredo::compile(&text, true);
+        let before = compile_file(f, &text, true, &mut indexes);
         if before.has_errors() {
             broken += 1;
             for d in before.diags.iter().filter(|d| d.level == uredo::diag::Level::Error) {
@@ -774,10 +806,10 @@ fn cmd_fix(args: &[String]) {
         }
         // one finding at a time: each is verified on its own, so a refusal costs only itself
         loop {
-            let out = uredo::compile(&text, true);
+            let out = compile_file(f, &text, true, &mut indexes);
             let Some(fix) = out.lints.iter().find_map(|d| d.fix.clone()) else { break };
             let Some(next) = apply_fix(&text, &fix) else { break };
-            let after = uredo::compile(&next, true);
+            let after = compile_file(f, &next, true, &mut indexes);
             if after.has_errors() || after.rust != before.rust {
                 eprintln!("{}:{}: refused — {} would change the generated Rust", name, fix.line, fix.describe);
                 refused += 1;
@@ -1197,14 +1229,7 @@ fn cmd_lint(args: &[String]) {
     for f in &files {
         let name = f.display().to_string();
         let src = read(&name);
-        let out = match package_of(f) {
-            Some((pkg, module_path)) => {
-                let crate_name = package_name(&fs::read_to_string(pkg.join("Cargo.toml")).unwrap_or_default()).replace('-', "_");
-                let index = indexes.entry(pkg.clone()).or_insert_with(|| index_package(&pkg));
-                uredo::compile_in_crate(&src, false, index, &crate_name, &module_path)
-            }
-            None => uredo::compile(&src, false),
-        };
+        let out = compile_file(f, &src, false, &mut indexes);
         if out.has_errors() {
             broken += 1;
             for d in out.diags.iter().filter(|d| d.level == uredo::diag::Level::Error) {
@@ -1299,7 +1324,7 @@ fn cmd_explain(args: &[String]) {
         None => usage(),
     };
     let src = read(&file);
-    let out = uredo::compile(&src, true);
+    let out = compile_file(Path::new(&file), &src, true, &mut Default::default());
     for d in &out.diags {
         eprint!("{}", d.render(&file, &src));
     }
@@ -1341,6 +1366,7 @@ fn cmd_explain(args: &[String]) {
 
 // ----- rustc diagnostic translation (§27) -----
 
+#[derive(Default)]
 struct Translator {
     gen_dir: PathBuf,
     maps: BTreeMap<String, Map>,
